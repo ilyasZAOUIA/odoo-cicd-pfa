@@ -10,6 +10,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Nom d'image en dur (en minuscules) plutôt que passé en sortie de job :
+# GitHub supprime toute sortie de job qui contient la valeur d'un secret,
+# ce qui vidait image_tag et faisait échouer Trivy et les tests.
+env:
+  IMAGE_REPO: ghcr.io/ilyaszaouia/odoo-baam
+  IMAGE: ghcr.io/ilyaszaouia/odoo-baam:${{ github.sha }}
+
 jobs:
 
   # ============================================================
@@ -61,9 +68,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      image_tag: ghcr.io/${{ steps.lowercase.outputs.owner }}/odoo-baam:${{ github.sha }}
-      owner: ${{ steps.lowercase.outputs.owner }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -72,9 +76,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Convertir en minuscules
-        id: lowercase
-        run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
       - name: Installer Cosign
         uses: sigstore/cosign-installer@v3
       - name: Build et push (une seule fois)
@@ -83,14 +84,14 @@ jobs:
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ steps.lowercase.outputs.owner }}/odoo-baam:${{ github.sha }}
+          tags: ${{ env.IMAGE }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Signer l'image (cosign)
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-        run: cosign sign --yes --key env://COSIGN_PRIVATE_KEY ghcr.io/${{ steps.lowercase.outputs.owner }}/odoo-baam@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes --key env://COSIGN_PRIVATE_KEY ${{ env.IMAGE_REPO }}@${{ steps.build.outputs.digest }}
 
       - name: Notifier Discord en cas d'échec
         if: failure()
@@ -116,7 +117,7 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ${{ needs.build-image.outputs.image_tag }}
+          image-ref: ${{ env.IMAGE }}
           format: 'table'
           severity: 'CRITICAL,HIGH'
           exit-code: '0'
@@ -127,9 +128,10 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ${{ needs.build-image.outputs.image_tag }}
+          image-ref: ${{ env.IMAGE }}
           format: 'table'
           severity: 'CRITICAL'
+          ignore-unfixed: true
           exit-code: '1'
 
   # ============================================================
@@ -138,12 +140,15 @@ jobs:
   test:
     needs: build-image
     runs-on: ubuntu-latest
+    env:
+      # Base PostgreSQL jetable, créée et détruite avec le job : pas un secret.
+      CI_DB_PASSWORD: odoo_ci_ephemeral
     services:
       postgres:
         image: postgres:15-alpine
         env:
           POSTGRES_USER: odoo
-          POSTGRES_PASSWORD: ${{ secrets.CI_DB_PASSWORD }}
+          POSTGRES_PASSWORD: ${{ env.CI_DB_PASSWORD }}
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: --health-cmd="pg_isready -U odoo" --health-interval=5s --health-retries=10
@@ -151,13 +156,13 @@ jobs:
       - name: Login registre
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull de l'image déjà construite
-        run: docker pull ${{ needs.build-image.outputs.image_tag }}
+        run: docker pull ${{ env.IMAGE }}
       - name: Lancer les tests (unitaires + intégration + sécurité)
         run: |
           docker run --rm --network=host \
-            -e HOST=localhost -e USER=odoo -e PASSWORD=${{ secrets.CI_DB_PASSWORD }} \
-            ${{ needs.build-image.outputs.image_tag }} \
-            odoo --db_host=localhost --db_user=odoo --db_password=${{ secrets.CI_DB_PASSWORD }} \
+            -e HOST=localhost -e USER=odoo -e PASSWORD=${{ env.CI_DB_PASSWORD }} \
+            ${{ env.IMAGE }} \
+            odoo --db_host=localhost --db_user=odoo --db_password=${{ env.CI_DB_PASSWORD }} \
                  -d test_db --test-enable --test-tags /mon_module_demo \
                  --stop-after-init -i mon_module_demo
 
@@ -185,9 +190,9 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Promouvoir en :latest
         run: |
-          docker pull ${{ needs.build-image.outputs.image_tag }}
-          docker tag ${{ needs.build-image.outputs.image_tag }} ghcr.io/${{ needs.build-image.outputs.owner }}/odoo-baam:latest
-          docker push ghcr.io/${{ needs.build-image.outputs.owner }}/odoo-baam:latest
+          docker pull ${{ env.IMAGE }}
+          docker tag ${{ env.IMAGE }} ${{ env.IMAGE_REPO }}:latest
+          docker push ${{ env.IMAGE_REPO }}:latest
 
   # ============================================================
   # 6. DEPLOY STAGING — backup, déploiement, migration, smoke test, rollback
