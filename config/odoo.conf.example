@@ -1,0 +1,9 @@
+; Copier ce fichier en config/odoo.conf (ignoré par git) et remplacer CHANGE_ME.
+; Pas de clés db_* ici : l'image officielle odoo les préfère aux variables
+; HOST, USER et PASSWORD de docker-compose.yml (.env). Les laisser ici
+; écraserait les identifiants passés par l'environnement.
+[options]
+addons_path = /mnt/extra-addons
+data_dir = /var/lib/odoo
+admin_passwd = CHANGE_ME
+proxy_mode = True
